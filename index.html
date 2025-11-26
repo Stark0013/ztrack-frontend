@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>ZTrack — Small Retail DApp (Sepolia)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- Ethers v6 UMD -->
+  <script src="https://cdn.jsdelivr.net/npm/ethers@6.13.2/dist/ethers.umd.min.js"></script>
+  <style>
+    :root { --indigo:#4f46e5; --rose:#e11d48; --green:#16a34a; --slate:#475569; }
+    *{box-sizing:border-box} body{margin:0;font:16px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;background:#f8fafc;color:#0f172a}
+    .wrap{max-width:1000px;margin:24px auto;padding:0 16px}
+    .bar{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+    h1{font-size:22px;margin:0}
+    .pill{font-size:12px;background:#eef2ff;color:#3730a3;border-radius:999px;padding:6px 10px}
+    button{cursor:pointer;border:0;border-radius:12px;padding:10px 14px;font-weight:600}
+    .btn{background:#111827;color:#fff} .btn:hover{background:#000}
+    .btnG{background:var(--green);color:#fff} .btnG:hover{filter:brightness(0.95)}
+    .btnR{background:var(--rose);color:#fff} .btnR:hover{filter:brightness(0.95)}
+    .btnM{background:#e2e8f0} .btnM:hover{filter:brightness(0.96)}
+    .card{background:#fff;border-radius:18px;box-shadow:0 10px 20px rgba(0,0,0,.06);padding:16px;margin:16px 0}
+    label{display:block;font-size:13px;color:#334155;margin-bottom:6px}
+    input,select{width:100%;border:1px solid #cbd5e1;border-radius:10px;padding:10px}
+    .grid{display:grid;gap:12px} @media(min-width:760px){ .grid{grid-template-columns:1fr 1fr 2fr} }
+    table{width:100%;border-collapse:collapse} th,td{padding:10px 12px;text-align:left}
+    thead{background:#f1f5f9;font-size:14px} tr+tr{border-top:1px solid #e2e8f0}
+    .chip{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px}
+    .ok{background:#dcfce7;color:#166534} .warn{background:#ffe4e6;color:#9f1239}
+    .note{font-size:12px;color:#64748b;margin-top:12px}
+    .status{background:#fef9c3;color:#854d0e;padding:10px 12px;border-radius:12px;margin:10px 0}
+    code{background:#e2e8f0;padding:2px 6px;border-radius:6px}
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="bar">
+    <h1>ZTrack — Small Retail DApp (Sepolia)</h1>
+    <div>
+      <span id="who" class="pill">Not connected</span>
+      <button id="connect" class="btn" style="margin-left:8px">Connect Wallet</button>
+    </div>
+  </div>
+
+  <div id="status" class="status" style="display:none"></div>
+
+  <div class="card">
+    <div class="grid">
+      <div>
+        <label>SKU</label>
+        <select id="sku">
+          <option>MILK</option><option>BREAD</option><option>EGGS</option>
+          <option>RICE</option><option>FLOUR</option><option>SUGAR</option>
+          <option>SALT</option><option>OIL</option><option>TEA</option>
+        </select>
+      </div>
+      <div>
+        <label>Quantity</label>
+        <input id="qty" type="number" value="10" />
+      </div>
+      <div>
+        <label>Reason</label>
+        <input id="reason" type="text" placeholder="init / restock / sale" value="init" />
+      </div>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:12px">
+      <button id="set" class="btn">Set (=)</button>
+      <button id="inc" class="btnG">Increase (+)</button>
+      <button id="dec" class="btnR">Decrease (−)</button>
+      <button id="refresh" class="btnM">Refresh</button>
+    </div>
+    <div class="note">This page listens to <code>StockUpdated</code> for live updates. It will auto-highlight items below thresholds.</div>
+  </div>
+
+  <div class="card">
+    <div style="padding:6px 4px;font-weight:600">Current Stock</div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>SKU</th><th>Quantity</th><th>Threshold</th><th>Status</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="note">
+  </div>
+</div>
+
+<script>
+/*** ===== CONFIG: replace these two ===== ***/
+const CONTRACT_ADDRESS = "0x51e1582B8dF95a1f671356d459f90D2A5aA89a5E"; // Address
+const READONLY_RPC_URL = "https://eth-sepolia.g.alchemy.com/v2/Iq4bw55tdiM76pVAsAwre";
+/*** ===================================== ***/
+
+const REQUIRED_CHAIN_ID = 11155111; // Sepolia
+const ABI = [
+  "function set(bytes32 sku, int256 newQty, string reason)",
+  "function inc(bytes32 sku, int256 amount, string reason)",
+  "function dec(bytes32 sku, int256 amount, string reason)",
+  "function quantity(bytes32 sku) view returns (int256)",
+  "event StockUpdated(bytes32 indexed sku, int256 newQuantity, string reason, address indexed by)"
+];
+
+const ITEMS = ["MILK","BREAD","EGGS","RICE","FLOUR","SUGAR","SALT","OIL","TEA"];
+const THRESHOLDS = { MILK:8, BREAD:5, EGGS:12, RICE:10, FLOUR:10, SUGAR:6, SALT:4, OIL:6, TEA:3 };
+const $ = (id)=>document.getElementById(id);
+
+function setStatus(msg){ const el=$("status"); if(!msg){el.style.display="none"; return;} el.textContent=msg; el.style.display="block"; }
+function short(a){ return a ? (a.slice(0,6)+"…"+a.slice(-4)) : ""; }
+function toBytes32(s){ return ethers.encodeBytes32String(String(s||"").toUpperCase().trim()); }
+function fromBytes32(b){ try{ return ethers.decodeBytes32String(b).replace(/\u0000+$/,""); }catch(_){ return ""; } }
+
+function renderTable(state){
+  const tbody = $("rows");
+  tbody.innerHTML = "";
+  state.forEach(({sku, qty})=>{
+    const tr = document.createElement("tr");
+    const th = THRESHOLDS[sku] ?? 8;
+    const low = Number(qty) < th;
+    tr.innerHTML =
+      `<td style="font-weight:600">${sku}</td>
+       <td>${qty}</td>
+       <td>${th}</td>
+       <td><span class="chip ${low?"warn":"ok"}">${low?"LOW":"OK"}</span></td>`;
+    tbody.appendChild(tr);
+  });
+}
+
+// state
+let browserProvider = null;
+let signer = null;
+let readProvider = null;
+let contractRead = null;
+let contractWrite = null;
+let connected = false;
+
+async function ensureSepolia(eth){
+  const currentHex = await eth.request({ method:"eth_chainId" });
+  const current = parseInt(currentHex,16);
+  if (current === REQUIRED_CHAIN_ID) return;
+  try {
+    await eth.request({ method:"wallet_switchEthereumChain", params:[{ chainId:"0xAA36A7" }] });
+  } catch (err){
+    await eth.request({
+      method:"wallet_addEthereumChain",
+      params:[{
+        chainId:"0xAA36A7",
+        chainName:"Ethereum Sepolia Testnet",
+        nativeCurrency:{ name:"Sepolia Ether", symbol:"ETH", decimals:18 },
+        rpcUrls: READONLY_RPC_URL ? [READONLY_RPC_URL] : ["https://rpc.sepolia.org"],
+        blockExplorerUrls:["https://sepolia.etherscan.io"]
+      }]
+    });
+  }
+}
+
+async function connect(){
+  try{
+    if (!ethers.isAddress(CONTRACT_ADDRESS)) throw new Error("Set a valid CONTRACT_ADDRESS in the file.");
+    if (!window.ethereum) throw new Error("MetaMask not found.");
+
+    await ensureSepolia(window.ethereum);
+    const accounts = await window.ethereum.request({ method:"eth_requestAccounts" });
+    const address = accounts?.[0] || "";
+
+    browserProvider = new ethers.BrowserProvider(window.ethereum);
+    signer = await browserProvider.getSigner();
+    connected = true;
+    $("who").textContent = `Connected: ${short(address)}`;
+
+    // set up read provider (prefer RPC if provided)
+    readProvider = READONLY_RPC_URL ? new ethers.JsonRpcProvider(READONLY_RPC_URL) : browserProvider;
+    contractRead  = new ethers.Contract(CONTRACT_ADDRESS, ABI, readProvider);
+    contractWrite = new ethers.Contract(CONTRACT_ADDRESS, ABI, signer);
+
+    await loadAll(); // initial table
+    subscribe();     // live updates
+    setStatus("Connected to Sepolia");
+  }catch(e){ setStatus(e.message || String(e)); }
+}
+
+async function loadAll(){
+  if (!contractRead) return;
+  const rows = [];
+  for (const name of ITEMS){
+    const q = await contractRead.quantity(toBytes32(name));
+    rows.push({ sku:name, qty: Number(q) });
+  }
+  renderTable(rows);
+}
+
+function subscribe(){
+  if (!contractRead) return;
+  try{
+    contractRead.on("StockUpdated", (bSku, newQty, reason, by)=>{
+      const name = fromBytes32(bSku);
+      const qty  = Number(newQty);
+      const trs = [...$("rows").querySelectorAll("tr")];
+      trs.forEach(tr=>{
+        if (tr.firstChild.textContent === name){
+          const th = THRESHOLDS[name] ?? 8;
+          tr.children[1].textContent = qty;
+          tr.children[3].firstChild.className = "chip " + (qty<th ? "warn":"ok");
+          tr.children[3].firstChild.textContent = qty<th ? "LOW":"OK";
+        }
+      });
+    });
+  }catch(_){}
+}
+
+async function doSet(){
+  try{
+    if (!connected) await connect();
+    const sku = $("sku").value, qty = Number($("qty").value||0), reason = $("reason").value||"";
+    const tx = await contractWrite.set(toBytes32(sku), qty, reason);
+    setStatus("Setting…"); await tx.wait(); setStatus("✅ Set complete");
+  }catch(e){ setStatus(e.message || String(e)); }
+}
+
+async function doInc(){
+  try{
+    if (!connected) await connect();
+    const sku = $("sku").value, amt = Number($("qty").value||0), reason = $("reason").value||"restock";
+    const tx = await contractWrite.inc(toBytes32(sku), amt, reason);
+    setStatus("Increasing…"); await tx.wait(); setStatus("✅ Increase complete");
+  }catch(e){ setStatus(e.message || String(e)); }
+}
+
+async function doDec(){
+  try{
+    if (!connected) await connect();
+    const sku = $("sku").value, amt = Number($("qty").value||0), reason = $("reason").value||"sale";
+    const tx = await contractWrite.dec(toBytes32(sku), amt, reason);
+    setStatus("Decreasing…"); await tx.wait(); setStatus("✅ Decrease complete");
+  }catch(e){ setStatus(e.message || String(e)); }
+}
+
+// bootstrap UI
+renderTable(ITEMS.map(s=>({sku:s, qty:"–"})));
+$("connect").onclick = connect;
+$("refresh").onclick = loadAll;
+$("set").onclick = doSet;
+$("inc").onclick = doInc;
+$("dec").onclick = doDec;
+</script>
+</body>
+</html>
